@@ -1,0 +1,29 @@
+#!/bin/sh
+# 迁移旧版配置：三个 section 曾同名 'main'，在 LuCI 24.10 下会导致
+# CBI(uci:foreach by type) 枚举失败、配置页显示"尚无任何配置"。
+# 按 type 定位并重命名为唯一名（general 保持 main），保留用户已有 option 值。
+
+cfg=/etc/config/githubhosts
+[ -f "$cfg" ] || exit 0
+
+# 找到每种 type 的 section（旧配置里可能都叫 main）
+probe=$(awk '/^config probe /{gsub(/^\047|\047$/, "", $3); print $3; exit}' "$cfg")
+hosts=$(awk '/^config hosts /{gsub(/^\047|\047$/, "", $3); print $3; exit}' "$cfg")
+
+changed=0
+
+# probe 段改名：main -> probe（若已叫 probe 则跳过）
+if [ -n "$probe" ] && [ "$probe" != "probe" ]; then
+	uci rename "githubhosts.${probe}" probe >/dev/null 2>&1 && changed=1
+fi
+
+# hosts 段改名：main -> hosts；注意此时 main 可能已被 probe 占用过，
+# 需重新读取 hosts 段当前名字（避开与上面改名冲突）
+hosts=$(awk '/^config hosts /{gsub(/^\047|\047$/, "", $3); print $3; exit}' "$cfg")
+if [ -n "$hosts" ] && [ "$hosts" != "hosts" ]; then
+	uci rename "githubhosts.${hosts}" hosts >/dev/null 2>&1 && changed=1
+fi
+
+[ "$changed" -eq 1 ] && uci commit githubhosts >/dev/null 2>&1
+
+exit 0

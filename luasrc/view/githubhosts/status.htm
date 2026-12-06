@@ -2,8 +2,10 @@
 local sys  = require "luci.sys"
 local disp = require "luci.dispatcher"
 local uci  = require "luci.model.uci".cursor()
-local hosts_path = uci:get("githubhosts", "main", "path", "/etc/hosts") or "/etc/hosts"
-local log_path   = uci:get("githubhosts", "main", "log_path", "/tmp/githubhosts.log") or "/tmp/githubhosts.log"
+-- section 名必须与实际 UCI 配置一致：path 在 hosts 段，log_path 在 general(main) 段
+-- 兼容旧版三个段都叫 main 的配置：若按新名取不到则回退到 main
+local hosts_path = uci:get("githubhosts", "hosts", "path") or uci:get("githubhosts", "main", "path") or "/etc/hosts"
+local log_path   = uci:get("githubhosts", "main", "log_path") or "/tmp/githubhosts.log"
 
 local function esc(s)
 	return (s or ""):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;")

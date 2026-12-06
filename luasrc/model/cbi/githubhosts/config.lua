@@ -122,9 +122,9 @@ domains.rows = 6
 domains.description = translate("空格分隔。含 githubusercontent/githubassets/user-images 的域名走 Fastly 候选池，其余走 GitHub 候选池")
 
 -- ---------------------------------------------------------------- 手动操作
-act = m:section(TypedSection, "general", translate("手动操作"))
-act.addremove = false
-act.anonymous = true
+-- 用 SimpleSection：按钮不依赖任何 UCI section，避免配置 section 异常时
+-- 连操作按钮一起消失（LuCI 24.10 下 TypedSection 空 section 会整块隐藏）
+act = m:section(SimpleSection, translate("手动操作"))
 
 probe_btn = act:option(Button, "_probe", translate("立即测速"))
 probe_btn.inputtitle = translate("立即测速并应用")
