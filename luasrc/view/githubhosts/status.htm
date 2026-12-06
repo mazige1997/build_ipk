@@ -2,6 +2,7 @@
 local sys  = require "luci.sys"
 local disp = require "luci.dispatcher"
 local uci  = require "luci.model.uci".cursor()
+
 -- section 名必须与实际 UCI 配置一致：path 在 hosts 段，log_path 在 general(main) 段
 -- 兼容旧版三个段都叫 main 的配置：若按新名取不到则回退到 main
 local hosts_path = uci:get("githubhosts", "hosts", "path") or uci:get("githubhosts", "main", "path") or "/etc/hosts"
@@ -11,56 +12,121 @@ local function esc(s)
 	return (s or ""):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;")
 end
 
+-- 读取最近 60 行日志
 local log_lines = {}
 local lf = io.open(log_path, "r")
 if lf then
 	for line in lf:lines() do log_lines[#log_lines + 1] = line end
 	lf:close()
 end
-local log_from = math.max(1, #log_lines - 59)
-local logs    = table.concat(log_lines, "\n", log_from, #log_lines)
-local hosts   = sys.exec("sed -n '/^# >>> github-hosts >>>/,/^# <<< github-hosts <<</p' " .. hosts_path .. " 2>/dev/null") or ""
-local last    = sys.exec("cat /var/run/githubhosts.last 2>/dev/null") or ""
-local state   = sys.exec("/usr/sbin/githubhosts status 2>/dev/null") or ""
+local recent = {}
+for i = math.max(1, #log_lines - 59), #log_lines do
+	recent[#recent + 1] = log_lines[i]
+end
+
+local hosts = sys.exec("sed -n '/^# >>> github-hosts >>>/,/^# <<< github-hosts <<</p' " .. hosts_path .. " 2>/dev/null") or ""
+local last  = sys.exec("cat /var/run/githubhosts.last 2>/dev/null") or ""
+local state = sys.exec("/usr/sbin/githubhosts status 2>/dev/null") or ""
 local running = (state:match("running=(%d)") == "1")
+
+-- 把 status 输出的 key=value 拆成指标卡片
+local metrics = {}
+for k, v in state:gmatch("([%w_]+)=([^\r\n]*)") do metrics[k] = v end
+
+-- 日志按内容分色：异常 / 成功 / 常规
+local function classify(body)
+	if body:find("失败") or body:find("错误") or body:find("error") or body:find("Error") then
+		return "gh-warn"
+	elseif body:find("已更新") or body:find("完成") or body:find("成功") then
+		return "gh-ok"
+	end
+	return "gh-info"
+end
+
 local probe_url = disp.build_url("admin", "services", "githubhosts", "probe")
 local cfg_url   = disp.build_url("admin", "services", "githubhosts", "config")
 local log_url   = disp.build_url("admin", "services", "githubhosts", "log")
 -%>
 <meta http-equiv="refresh" content="60">
 
-<h2><%=translate("运行状态")%></h2>
+<style>
+.gh-page { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+.gh-hero { display: flex; gap: 14px; flex-wrap: wrap; margin-bottom: 14px; }
+.gh-card { background: #fff; border: 1px solid #e3e8ef; border-radius: 10px; padding: 16px; margin-bottom: 14px; box-shadow: 0 1px 3px rgba(0,0,0,.04); }
+.gh-hero .gh-card { flex: 1; min-width: 210px; margin-bottom: 0; }
+.gh-label { font-size: 12px; color: #6b7280; margin-bottom: 8px; letter-spacing: .3px; }
+.gh-value { font-size: 16px; font-weight: 600; color: #111827; word-break: break-all; }
+.gh-badge { display: inline-block; padding: 5px 14px; border-radius: 999px; font-weight: 600; font-size: 14px; }
+.gh-badge.gh-ok  { background: #e7f7ee; color: #16794a; }
+.gh-badge.gh-off { background: #fdecea; color: #b42318; }
+.gh-title { font-size: 14px; font-weight: 700; color: #1f2937; margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between; }
+.gh-sub { font-weight: 400; font-size: 12px; color: #9ca3af; }
+.gh-metrics { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.gh-metric { background: #f8fafc; border: 1px solid #eef2f7; border-radius: 8px; padding: 10px 12px; }
+.gh-k { font-size: 11px; color: #64748b; }
+.gh-v { font-size: 13px; color: #0f172a; margin-top: 4px; word-break: break-all; font-family: ui-monospace, Menlo, Consolas, monospace; }
+.gh-code { background: #0f172a; color: #e2e8f0; border-radius: 8px; padding: 14px; margin: 0; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-all; max-height: 320px; overflow: auto; }
+.gh-log { max-height: 400px; overflow: auto; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.7; border-radius: 8px; }
+.gh-line { padding: 3px 8px; border-radius: 4px; overflow-wrap: anywhere; word-break: break-all; }
+.gh-line:nth-child(even) { background: #f8fafc; }
+.gh-time { color: #64748b; margin-right: 8px; }
+.gh-msg.gh-info { color: #334155; }
+.gh-msg.gh-ok   { color: #16794a; }
+.gh-msg.gh-warn { color: #b42318; }
+.gh-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+.gh-actions .btn { border-radius: 6px; padding: 6px 14px; font-size: 13px; }
+.gh-empty { color: #9ca3af; font-style: italic; }
+@media (max-width: 640px) {
+	.gh-hero { flex-direction: column; }
+	.gh-metrics { grid-template-columns: repeat(2, 1fr); }
+}
+</style>
 
-<div class="cbi-section">
-	<table width="100%" cellspacing="8">
-		<tr>
-			<td width="150"><%=translate("服务状态")%></td>
-			<td><strong style="color:<%=running and "#2e8b57" or "#c0392b" %>"><%=running and translate("运行中") or translate("未运行")%></strong></td>
-		</tr>
-		<tr>
-			<td><%=translate("最近一次写入")%></td>
-			<td><%=esc(last:match("^[^\n]*") or "-")%></td>
-		</tr>
-		<tr>
-			<td><%=translate("摘要")%></td>
-			<td><pre style="margin:0"><%=esc(state)%></pre></td>
-		</tr>
-	</table>
-
-	<p>
+<div class="gh-page">
+	<div class="gh-actions">
 		<button class="btn" onclick="fetch('<%=probe_url%>').then(function(r){return r.json()}).then(function(){alert('<%=translate("已触发测速，几秒后刷新页面")%>')})"><%=translate("立即测速")%></button>
 		<a class="btn" href="<%=log_url%>"><%=translate("查看/清空日志")%></a>
 		<a class="btn" href="<%=cfg_url%>"><%=translate("返回配置")%></a>
-	</p>
-</div>
+	</div>
 
-<h3><%=translate("当前 hosts 记录块")%></h3>
-<div class="cbi-section">
-	<pre style="white-space:pre-wrap"><%=esc(hosts ~= "" and hosts or translate("（尚未写入）"))%></pre>
-</div>
+	<div class="gh-hero">
+		<div class="gh-card">
+			<div class="gh-label"><%=translate("服务状态")%></div>
+			<span class="gh-badge <%=running and "gh-ok" or "gh-off" %>"><%=running and translate("运行中") or translate("未运行")%></span>
+		</div>
+		<div class="gh-card">
+			<div class="gh-label"><%=translate("最近一次写入")%></div>
+			<div class="gh-value"><%=esc(last:match("^[^\r\n]*") or "-")%></div>
+		</div>
+	</div>
 
-<h3><%=translate("运行日志（最近 60 行）")%></h3>
-<div class="cbi-section">
-	<pre style="white-space:pre-wrap"><%=esc(logs ~= "" and logs or translate("（暂无日志）"))%></pre>
-	<p><a href="<%=log_url%>"><%=translate("查看完整日志 / 清空")%></a></p>
+	<div class="gh-card">
+		<div class="gh-title"><%=translate("运行指标")%></div>
+		<div class="gh-metrics">
+		<% for _, k in ipairs({ "enabled", "running", "last", "entries", "log_path", "log_days" }) do %>
+			<div class="gh-metric">
+				<div class="gh-k"><%=k%></div>
+				<div class="gh-v"><%=esc(metrics[k] or "-")%></div>
+			</div>
+		<% end %>
+		</div>
+	</div>
+
+	<div class="gh-card">
+		<div class="gh-title"><%=translate("当前 hosts 记录块")%></div>
+		<pre class="gh-code"><%=hosts ~= "" and esc(hosts) or translate("（尚未写入）")%></pre>
+	</div>
+
+	<div class="gh-card">
+		<div class="gh-title"><%=translate("运行日志")%> <span class="gh-sub"><%=translate("最近 %d 行"):format(#recent)%></span></div>
+		<div class="gh-log">
+		<% for _, line in ipairs(recent) do
+			local t, body = line:match("^%[([^%]]+)%]%s*(.*)$")
+			if not t then body = line end
+		%>
+			<div class="gh-line"><% if t then %><span class="gh-time"><%=esc(t)%></span><% end %><span class="gh-msg <%=classify(body)%>"><%=esc(body)%></span></div>
+		<% end %>
+		<% if #recent == 0 then %><div class="gh-empty"><%=translate("（暂无日志）")%></div><% end %>
+		</div>
+	</div>
 </div>

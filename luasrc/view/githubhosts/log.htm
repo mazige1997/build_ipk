@@ -14,45 +14,124 @@ end
 local lines = {}
 local f = io.open(log_path, "r")
 if f then
-	for line in f:lines() do
-		lines[#lines + 1] = line
-	end
+	for line in f:lines() do lines[#lines + 1] = line end
 	f:close()
 end
 local total = #lines
 local first = math.max(1, total - 499)
-local content = table.concat(lines, "\n", first, total)
-if content == "" then
-	content = translate("（暂无日志）")
+
+local function classify(body)
+	if body:find("失败") or body:find("错误") or body:find("error") or body:find("Error") then
+		return "gh-warn"
+	elseif body:find("已更新") or body:find("完成") or body:find("成功") then
+		return "gh-ok"
+	end
+	return "gh-info"
+end
+
+-- 逐行预处理，避免模板里做复杂逻辑
+local rows = {}
+for i = first, total do
+	local t, body = lines[i]:match("^%[([^%]]+)%]%s*(.*)$")
+	if not t then body = lines[i] end
+	rows[#rows + 1] = { no = i, time = t, body = body, cls = classify(body) }
 end
 
 local clear_url  = disp.build_url("admin", "services", "githubhosts", "clearlog")
 local status_url = disp.build_url("admin", "services", "githubhosts", "status")
 -%>
 
-<h2><%=translate("运行日志")%></h2>
+<style>
+.gh-page { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+.gh-card { background: #fff; border: 1px solid #e3e8ef; border-radius: 10px; padding: 16px; margin-bottom: 14px; box-shadow: 0 1px 3px rgba(0,0,0,.04); }
+.gh-hero { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; margin-bottom: 14px; }
+.gh-metric { background: #f8fafc; border: 1px solid #eef2f7; border-radius: 8px; padding: 10px 12px; }
+.gh-k { font-size: 11px; color: #64748b; }
+.gh-v { font-size: 13px; color: #0f172a; margin-top: 4px; word-break: break-all; font-family: ui-monospace, Menlo, Consolas, monospace; }
+.gh-title { font-size: 14px; font-weight: 700; color: #1f2937; margin-bottom: 12px; }
+.gh-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+.gh-actions .btn { border-radius: 6px; padding: 6px 14px; font-size: 13px; }
+.gh-toolbar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
+.gh-input { border: 1px solid #d6dce5; border-radius: 6px; padding: 5px 10px; font-size: 13px; min-width: 180px; flex: 1; }
+.gh-check { font-size: 13px; color: #475569; white-space: nowrap; }
+.gh-count { font-size: 12px; color: #9ca3af; white-space: nowrap; }
+.gh-log { max-height: 520px; overflow: auto; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.7; border-radius: 8px; }
+.gh-line { padding: 3px 8px; border-radius: 4px; overflow-wrap: anywhere; word-break: break-all; display: flex; gap: 8px; }
+.gh-line:nth-child(even) { background: #f8fafc; }
+.gh-no { color: #b6c0cc; flex: 0 0 44px; text-align: right; user-select: none; }
+.gh-time { color: #64748b; flex: 0 0 auto; }
+.gh-msg { flex: 1; min-width: 0; }
+.gh-msg.gh-info { color: #334155; }
+.gh-msg.gh-ok   { color: #16794a; }
+.gh-msg.gh-warn { color: #b42318; }
+.gh-empty { color: #9ca3af; font-style: italic; padding: 12px 8px; }
+@media (max-width: 640px) {
+	.gh-hero { grid-template-columns: repeat(2, 1fr); }
+	.gh-no { display: none; }
+}
+</style>
 
-<div class="cbi-section">
-	<table width="100%" cellspacing="8">
-		<tr>
-			<td width="150"><%=translate("日志文件")%></td>
-			<td><code><%=esc(log_path)%></code></td>
-		</tr>
-		<tr>
-			<td><%=translate("保留天数")%></td>
-			<td><%=esc(days)%> <%=translate("天（按天自动归档，过期归档自动删除）")%></td>
-		</tr>
-		<tr>
-			<td><%=translate("当前显示")%></td>
-			<td><%=translate("最近 500 行，共 %d 行"):format(total)%></td>
-		</tr>
-	</table>
+<div class="gh-page">
+	<div class="gh-card">
+		<div class="gh-title"><%=translate("日志信息")%></div>
+		<div class="gh-hero">
+			<div class="gh-metric">
+				<div class="gh-k"><%=translate("日志文件")%></div>
+				<div class="gh-v"><%=esc(log_path)%></div>
+			</div>
+			<div class="gh-metric">
+				<div class="gh-k"><%=translate("保留天数")%></div>
+				<div class="gh-v"><%=esc(days)%> <%=translate("天")%></div>
+			</div>
+			<div class="gh-metric">
+				<div class="gh-k"><%=translate("当前显示")%></div>
+				<div class="gh-v"><%=translate("最近 %d 行 / 共 %d 行"):format(#rows, total)%></div>
+			</div>
+		</div>
+		<div class="gh-actions">
+			<button class="btn" onclick="location.reload()"><%=translate("刷新")%></button>
+			<button class="btn" onclick="if (confirm('<%=translate("确定清空全部日志？")%>')) { fetch('<%=clear_url%>').then(function(r){return r.json()}).then(function(){location.reload()}) }"><%=translate("清空日志")%></button>
+			<a class="btn" href="<%=status_url%>"><%=translate("运行状态")%></a>
+		</div>
+	</div>
 
-	<p>
-		<button class="btn" onclick="location.reload()"><%=translate("刷新")%></button>
-		<button class="btn" onclick="if (confirm('<%=translate("确定清空全部日志？")%>')) { fetch('<%=clear_url%>').then(function(r){return r.json()}).then(function(){location.reload()}) }"><%=translate("清空日志")%></button>
-		<a class="btn" href="<%=status_url%>"><%=translate("运行状态")%></a>
-	</p>
-
-	<pre style="white-space:pre-wrap;max-height:520px;overflow:auto;margin:0"><%=esc(content)%></pre>
+	<div class="gh-card">
+		<div class="gh-title"><%=translate("运行日志")%></div>
+		<div class="gh-toolbar">
+			<input type="text" id="ghFilter" class="gh-input" placeholder="<%=translate("过滤关键词…")%>" oninput="ghFilterLog()">
+			<label class="gh-check"><input type="checkbox" id="ghOnlyWarn" onchange="ghFilterLog()"> <%=translate("只看异常")%></label>
+			<span class="gh-count"><%=translate("显示")%> <span id="ghShown"><%=#rows%></span> / <%=#rows%></span>
+		</div>
+		<div class="gh-log" id="ghLog">
+		<% for _, r in ipairs(rows) do %>
+			<div class="gh-line <%=r.cls == "gh-warn" and "gh-warn-line" or ""%>">
+				<span class="gh-no"><%=r.no%></span>
+				<% if r.time then %><span class="gh-time"><%=esc(r.time)%></span><% end %>
+				<span class="gh-msg <%=r.cls%>"><%=esc(r.body)%></span>
+			</div>
+		<% end %>
+		<% if #rows == 0 then %><div class="gh-empty"><%=translate("（暂无日志）")%></div><% end %>
+		</div>
+	</div>
 </div>
+
+<script type="text/javascript">
+function ghFilterLog() {
+	var input = document.getElementById('ghFilter');
+	var onlyWarn = document.getElementById('ghOnlyWarn');
+	var q = input ? input.value.toLowerCase() : '';
+	var warnOnly = onlyWarn ? onlyWarn.checked : false;
+	var rows = document.querySelectorAll('#ghLog .gh-line');
+	var shown = 0;
+	for (var i = 0; i < rows.length; i++) {
+		var row = rows[i];
+		var match = row.textContent.toLowerCase().indexOf(q) >= 0;
+		var isWarn = row.className.indexOf('gh-warn-line') >= 0;
+		var visible = match && (!warnOnly || isWarn);
+		row.style.display = visible ? '' : 'none';
+		if (visible) shown++;
+	}
+	var counter = document.getElementById('ghShown');
+	if (counter) counter.textContent = shown;
+}
+</script>
