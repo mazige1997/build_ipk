@@ -1,0 +1,57 @@
+<%-
+local sys  = require "luci.sys"
+local disp = require "luci.dispatcher"
+local uci  = require "luci.model.uci".cursor()
+
+local log_path = uci:get("githubhosts", "main", "log_path", "/tmp/githubhosts.log") or "/tmp/githubhosts.log"
+local days     = uci:get("githubhosts", "main", "log_days", "3") or "3"
+
+local function esc(s)
+	return (s or ""):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;")
+end
+
+local lines = {}
+local f = io.open(log_path, "r")
+if f then
+	for line in f:lines() do
+		lines[#lines + 1] = line
+	end
+	f:close()
+end
+local total = #lines
+local first = math.max(1, total - 499)
+local content = table.concat(lines, "\n", first, total)
+if content == "" then
+	content = translate("（暂无日志）")
+end
+
+local clear_url  = disp.build_url("admin", "services", "githubhosts", "clearlog")
+local status_url = disp.build_url("admin", "services", "githubhosts", "status")
+-%>
+
+<h2><%=translate("运行日志")%></h2>
+
+<div class="cbi-section">
+	<table width="100%" cellspacing="8">
+		<tr>
+			<td width="150"><%=translate("日志文件")%></td>
+			<td><code><%=esc(log_path)%></code></td>
+		</tr>
+		<tr>
+			<td><%=translate("保留天数")%></td>
+			<td><%=esc(days)%> <%=translate("天（按天自动归档，过期归档自动删除）")%></td>
+		</tr>
+		<tr>
+			<td><%=translate("当前显示")%></td>
+			<td><%=translate("最近 500 行，共 %d 行"):format(total)%></td>
+		</tr>
+	</table>
+
+	<p>
+		<button class="btn" onclick="location.reload()"><%=translate("刷新")%></button>
+		<button class="btn" onclick="if (confirm('<%=translate("确定清空全部日志？")%>')) { fetch('<%=clear_url%>').then(function(r){return r.json()}).then(function(){location.reload()}) }"><%=translate("清空日志")%></button>
+		<a class="btn" href="<%=status_url%>"><%=translate("运行状态")%></a>
+	</p>
+
+	<pre style="white-space:pre-wrap;max-height:520px;overflow:auto;margin:0"><%=esc(content)%></pre>
+</div>

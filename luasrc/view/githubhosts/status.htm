@@ -1,0 +1,64 @@
+<%-
+local sys  = require "luci.sys"
+local disp = require "luci.dispatcher"
+local uci  = require "luci.model.uci".cursor()
+local hosts_path = uci:get("githubhosts", "main", "path", "/etc/hosts") or "/etc/hosts"
+local log_path   = uci:get("githubhosts", "main", "log_path", "/tmp/githubhosts.log") or "/tmp/githubhosts.log"
+
+local function esc(s)
+	return (s or ""):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;")
+end
+
+local log_lines = {}
+local lf = io.open(log_path, "r")
+if lf then
+	for line in lf:lines() do log_lines[#log_lines + 1] = line end
+	lf:close()
+end
+local log_from = math.max(1, #log_lines - 59)
+local logs    = table.concat(log_lines, "\n", log_from, #log_lines)
+local hosts   = sys.exec("sed -n '/^# >>> github-hosts >>>/,/^# <<< github-hosts <<</p' " .. hosts_path .. " 2>/dev/null") or ""
+local last    = sys.exec("cat /var/run/githubhosts.last 2>/dev/null") or ""
+local state   = sys.exec("/usr/sbin/githubhosts status 2>/dev/null") or ""
+local running = (state:match("running=(%d)") == "1")
+local probe_url = disp.build_url("admin", "services", "githubhosts", "probe")
+local cfg_url   = disp.build_url("admin", "services", "githubhosts", "config")
+local log_url   = disp.build_url("admin", "services", "githubhosts", "log")
+-%>
+<meta http-equiv="refresh" content="60">
+
+<h2><%=translate("运行状态")%></h2>
+
+<div class="cbi-section">
+	<table width="100%" cellspacing="8">
+		<tr>
+			<td width="150"><%=translate("服务状态")%></td>
+			<td><strong style="color:<%=running and "#2e8b57" or "#c0392b" %>"><%=running and translate("运行中") or translate("未运行")%></strong></td>
+		</tr>
+		<tr>
+			<td><%=translate("最近一次写入")%></td>
+			<td><%=esc(last:match("^[^\n]*") or "-")%></td>
+		</tr>
+		<tr>
+			<td><%=translate("摘要")%></td>
+			<td><pre style="margin:0"><%=esc(state)%></pre></td>
+		</tr>
+	</table>
+
+	<p>
+		<button class="btn" onclick="fetch('<%=probe_url%>').then(function(r){return r.json()}).then(function(){alert('<%=translate("已触发测速，几秒后刷新页面")%>')})"><%=translate("立即测速")%></button>
+		<a class="btn" href="<%=log_url%>"><%=translate("查看/清空日志")%></a>
+		<a class="btn" href="<%=cfg_url%>"><%=translate("返回配置")%></a>
+	</p>
+</div>
+
+<h3><%=translate("当前 hosts 记录块")%></h3>
+<div class="cbi-section">
+	<pre style="white-space:pre-wrap"><%=esc(hosts ~= "" and hosts or translate("（尚未写入）"))%></pre>
+</div>
+
+<h3><%=translate("运行日志（最近 60 行）")%></h3>
+<div class="cbi-section">
+	<pre style="white-space:pre-wrap"><%=esc(logs ~= "" and logs or translate("（暂无日志）"))%></pre>
+	<p><a href="<%=log_url%>"><%=translate("查看完整日志 / 清空")%></a></p>
+</div>
