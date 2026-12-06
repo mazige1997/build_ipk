@@ -99,12 +99,20 @@ jobs:
           echo "源码已就位："
           ls -1 "$SDK_DIR/package/$PKG_NAME"
 
+      # ---------- 配置 ----------
+      # SDK 解压后不带 .config，必须先 make defconfig 生成，否则
+      # toplevel.mk 会自动调用交互式 menuconfig（CI 无终端 -> 失败）。
+      # defconfig 即使打印 "recursive dependency detected" 也返回 0，
+      # 且全选不影响后续单包编译，因此不做任何清包/选中校验。
+      - name: Configure buildroot
+        run: |
+          set -e
+          cd "$SDK_DIR"
+          make defconfig
+
       # ---------- 单包编译 ----------
-      # 官方 SDK 流程：不需要 make defconfig / menuconfig 选中目标包。
-      # SDK 解压后自带 .config；`make package/<name>/compile` 是显式目标，
-      # 直接编译 package/<name> 目录，与 .config 中该包是否选中无关。
-      # （.config 的选中状态只影响 `make world` 全量编译。）
-      # 曾加的 "关 CONFIG_ALL / 清包 / 校验选中" 均为错误方向，已全部移除。
+      # `make package/<name>/compile` 是显式目标，直接编译 package/<name>，
+      # 与 .config 中该包是否选中无关（选中状态只影响 `make world`）。
       - name: Build package
         id: build
         run: |
