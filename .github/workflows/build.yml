@@ -99,27 +99,40 @@ jobs:
           echo "源码已就位："
           ls -1 "$SDK_DIR/package/$PKG_NAME"
 
-      # SDK 默认会选中所有包（CONFIG_ALL=y），直接编译会把几百个无关
-      # 内核模块和软件包一起编译。这里按官方说明：关闭全选，只启用目标包，
-      # 再由 defconfig 自动展开其依赖。
+      # OpenWrt 官方 wiki + ticket #13849 的正确做法：
+      # 1) SDK 默认全选所有包，需在 .config 中关闭三个 ALL 开关；
+      # 2) CONFIG_*_ALL 只影响默认值，make defconfig 已写入的 CONFIG_PACKAGE_*=m
+      #    不会被后续改开关移除，必须显式清除（包的选中形式主要是 =m，不是 =y）；
+      # 3) 只启用目标包，再 make defconfig 自动展开依赖。
+      # 三个符号来自 openwrt-24.10 config/Config-build.in：
+      #   ALL_NONSHARED = Select all target specific packages by default
+      #   ALL_KMODS     = Select all kernel module packages by default
+      #   ALL           = Select all userspace packages by default
       - name: Configure buildroot
         run: |
           set -e
           cd "$SDK_DIR"
           make defconfig
-          # 关闭「默认选中所有包 / 所有内核模块 / 非共享包」
           sed -i \
             -e 's/^CONFIG_ALL=y$/# CONFIG_ALL is not set/' \
             -e 's/^CONFIG_ALL_KMODS=y$/# CONFIG_ALL_KMODS is not set/' \
             -e 's/^CONFIG_ALL_NONSHARED=y$/# CONFIG_ALL_NONSHARED is not set/' \
             .config
-          # 清空 feeds 默认带进来的包选择，只保留我们自己的包
-          sed -i 's/^CONFIG_PACKAGE_.*=y$/# & is not set/' .config
+          # 关键：清除所有已选中的包，=m（module）和 =y 都要清
+          # 包名含连字符（如 luci-app-xxx），字符类必须包含 '-'
+          sed -i -E 's/^CONFIG_PACKAGE_([A-Za-z0-9_-]+)=(m|y)$/# CONFIG_PACKAGE_\1 is not set/' .config
+          # 只启用目标包，二次 defconfig 按依赖补齐 curl / luci-base 等
           echo "CONFIG_PACKAGE_${PKG_NAME}=y" >> .config
-          # defconfig 会依据依赖自动补齐 curl / luci-base 等必需项
           make defconfig
-          echo "----- 已选中的包（应只有目标包及其依赖）-----"
-          grep '^CONFIG_PACKAGE_.*=y$' .config | head -40
+          echo "----- 已选中的包 -----"
+          grep '^CONFIG_PACKAGE_.*=y$' .config | head -60
+          # 护栏：依赖展开后通常 < 40 个包；过多说明全选未清除，立即失败
+          sel=$(grep -c '^CONFIG_PACKAGE_.*=y$' .config || true)
+          echo "selected package count = $sel"
+          if [ "$sel" -gt 60 ]; then
+            echo "ERROR: 选中包数量异常（$sel），全选未清除，终止以避免全量编译" >&2
+            exit 1
+          fi
 
       # ---------- 单包编译 ----------
       - name: Build package
