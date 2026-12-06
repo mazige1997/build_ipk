@@ -139,7 +139,8 @@ static void parse_cidrs(const char *json, cand_list_t *list, int want, int cap)
 }
 
 /* connect_ms 只控制建连（快速跳过不通的种子 IP），max_ms 控制整个传输。
-   meta 接口返回约 254KB，必须单独放宽 max_ms，不能复用测速的 2 秒。 */
+   meta 接口原始约 270KB，--compressed 后仅 ~37KB，慢链路也能快速下完。
+   -L 必须加：api.github.com/meta 可能返回 301，不带 -L 时 -f 会直接判失败。 */
 static int curl_fetch(const char *url, const char *resolve, char *out, size_t outsz,
                       int connect_ms, int max_ms)
 {
@@ -150,7 +151,8 @@ static int curl_fetch(const char *url, const char *resolve, char *out, size_t ou
 	snprintf(cto, sizeof(cto), "%d", (connect_ms + 999) / 1000);
 	snprintf(mto, sizeof(mto), "%d", (max_ms + 999) / 1000);
 	argv[n++] = (char *)"curl";
-	argv[n++] = (char *)"-fsS";
+	argv[n++] = (char *)"-fsSL";
+	argv[n++] = (char *)"--compressed";
 	argv[n++] = (char *)"--connect-timeout";
 	argv[n++] = cto;
 	argv[n++] = (char *)"--max-time";
