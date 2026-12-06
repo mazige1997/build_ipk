@@ -85,7 +85,6 @@ jobs:
           set -e
           cd "$SDK_DIR"
           ./scripts/feeds update -a
-          ./scripts/feeds install -a
           test -f feeds/luci/luci.mk || { echo "luci.mk 缺失" >&2; exit 1; }
 
       # ---------- 把插件源码放进 SDK 的 package/ ----------
@@ -102,13 +101,14 @@ jobs:
       # ---------- 配置 ----------
       # SDK 解压后不带 .config，必须先 make defconfig 生成，否则
       # toplevel.mk 会自动调用交互式 menuconfig（CI 无终端 -> 失败）。
-      # defconfig 即使打印 "recursive dependency detected" 也返回 0，
-      # 且全选不影响后续单包编译，因此不做任何清包/选中校验。
+      # 只安装需要编译的目标包（不用 install -a，那会把全部包装进 package/，
+      # 触发全选与递归依赖，导致全量编译）。
       - name: Configure buildroot
         run: |
           set -e
           cd "$SDK_DIR"
           make defconfig
+          ./scripts/feeds install "$PKG_NAME"
 
       # ---------- 单包编译 ----------
       # `make package/<name>/compile` 是显式目标，直接编译 package/<name>，
