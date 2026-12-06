@@ -12,6 +12,13 @@ static const char *GITHUB_SEED[] = {
 	"140.82.112.3", "140.82.112.4", "140.82.113.3",
 	"140.82.114.3", "20.205.243.166", "20.27.177.113"
 };
+/* api.github.com 的 IP 与 github.com 不同段。meta 端点必须用 api 段的 IP
+   做 --resolve：若误用 github.com 的 IP，GitHub 前端会返回 301 到
+   https://github.com/meta（HTML），永远解析不出 CIDR。实测 2026-12 有效。 */
+static const char *API_GITHUB_SEED[] = {
+	"20.205.243.168", "20.27.177.116", "140.82.112.5",
+	"140.82.112.6", "140.82.113.5", "140.82.114.5"
+};
 static const char *FASTLY_SEED[] = {
 	"185.199.108.133", "185.199.109.133", "185.199.110.133",
 	"185.199.111.133", "185.199.108.153", "185.199.111.153"
@@ -181,8 +188,8 @@ static void update_meta_pool(int connect_ms, int max_ms, int interval_hours, int
 		need = (wall_sec() - st.st_mtime) > (time_t)(interval_hours * 3600);
 
 	if (need) {
-		for (i = 0; i < (int)(sizeof(GITHUB_SEED)/sizeof(GITHUB_SEED[0])); i++) {
-			snprintf(path, sizeof(path), "api.github.com:443:%s", GITHUB_SEED[i]);
+		for (i = 0; i < (int)(sizeof(API_GITHUB_SEED)/sizeof(API_GITHUB_SEED[0])); i++) {
+			snprintf(path, sizeof(path), "api.github.com:443:%s", API_GITHUB_SEED[i]);
 			/* curl_fetch 只按“是否读到内容”判定，不看 curl 退出码。
 			   慢链路下即使 curl 被 --max-time 中断，前 6KB 的 CIDR 已在缓冲区。
 			   这里用“能否解析出 CIDR”作为真正的成功标准：解析成功即停，
