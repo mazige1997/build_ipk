@@ -99,28 +99,12 @@ jobs:
           echo "源码已就位："
           ls -1 "$SDK_DIR/package/$PKG_NAME"
 
-      # OpenWrt SDK 标准流程（官方 wiki + toplevel.mk 源码验证）：
-      #   make package/<name>/compile 只编译目标包及其构建依赖，
-      #   不受 .config 中其他包是否选中的影响 —— 无需关闭 CONFIG_ALL。
-      # 曾尝试的 "关 ALL / 清包 / 限制包数量" 是错误方向，均已回退：
-      #   - CONFIG_ALL 在 Kconfig 中 default y，defconfig(conf --defconfig)
-      #     会忽略 `# CONFIG_ALL is not set` 注释行而重新全选；
-      #   - oldconfig 在非交互 stdin 下遇到新符号会报 EOF 错误。
-      - name: Configure buildroot
-        run: |
-          set -e
-          cd "$SDK_DIR"
-          make defconfig
-          echo "----- 目标包状态 -----"
-          if ! grep -q "^CONFIG_PACKAGE_${PKG_NAME}=y$" .config; then
-            echo "ERROR: 目标包 ${PKG_NAME} 未被选中，无法编译" >&2
-            exit 1
-          fi
-          grep "^CONFIG_PACKAGE_${PKG_NAME}=" .config
-          # 仅观察：SDK 默认全选，包数量多并不影响单包编译，故不作为失败条件
-          echo "selected package count = $(grep -c '^CONFIG_PACKAGE_.*=y$' .config || true)"
-
       # ---------- 单包编译 ----------
+      # 官方 SDK 流程：不需要 make defconfig / menuconfig 选中目标包。
+      # SDK 解压后自带 .config；`make package/<name>/compile` 是显式目标，
+      # 直接编译 package/<name> 目录，与 .config 中该包是否选中无关。
+      # （.config 的选中状态只影响 `make world` 全量编译。）
+      # 曾加的 "关 CONFIG_ALL / 清包 / 校验选中" 均为错误方向，已全部移除。
       - name: Build package
         id: build
         run: |
