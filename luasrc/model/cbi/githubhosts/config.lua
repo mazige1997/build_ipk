@@ -83,6 +83,12 @@ meta_int.datatype = "uinteger"
 meta_int.default = "24"
 meta_int:depends("meta", "1")
 
+meta_to = p:option(Value, "meta_timeout", translate("候选池下载超时（秒）"))
+meta_to.datatype = "range(1,60)"
+meta_to.default = "10"
+meta_to:depends("meta", "1")
+meta_to.description = translate("meta 接口返回约 250KB，需单独放宽下载时间；建连仍用上面的连接超时快速跳过不通 IP")
+
 doh = p:option(Flag, "doh", translate("使用 DoH / UDP DNS 补充候选"))
 doh.rmempty = false
 doh.default = "1"

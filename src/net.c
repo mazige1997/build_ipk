@@ -138,29 +138,33 @@ static void parse_cidrs(const char *json, cand_list_t *list, int want, int cap)
 	}
 }
 
-static int curl_fetch(const char *url, const char *resolve, char *out, size_t outsz, int timeout_ms)
+/* connect_ms 只控制建连（快速跳过不通的种子 IP），max_ms 控制整个传输。
+   meta 接口返回约 254KB，必须单独放宽 max_ms，不能复用测速的 2 秒。 */
+static int curl_fetch(const char *url, const char *resolve, char *out, size_t outsz,
+                      int connect_ms, int max_ms)
 {
-	char to[16];
+	char cto[16], mto[16];
 	char *argv[16];
 	int n = 0;
 	/* curl 的 --connect-timeout / --max-time 单位是秒 */
-	snprintf(to, sizeof(to), "%d", (timeout_ms + 999) / 1000);
+	snprintf(cto, sizeof(cto), "%d", (connect_ms + 999) / 1000);
+	snprintf(mto, sizeof(mto), "%d", (max_ms + 999) / 1000);
 	argv[n++] = (char *)"curl";
 	argv[n++] = (char *)"-fsS";
 	argv[n++] = (char *)"--connect-timeout";
-	argv[n++] = to;
+	argv[n++] = cto;
 	argv[n++] = (char *)"--max-time";
-	argv[n++] = to;
+	argv[n++] = mto;
 	if (resolve) {
 		argv[n++] = (char *)"--resolve";
 		argv[n++] = (char *)resolve;
 	}
 	argv[n++] = (char *)url;
 	argv[n] = NULL;
-	return run_capture(argv, out, outsz, timeout_ms + 500);
+	return run_capture(argv, out, outsz, max_ms + 500);
 }
 
-static void update_meta_pool(int timeout_ms, int interval_hours, int cap)
+static void update_meta_pool(int connect_ms, int max_ms, int interval_hours, int cap)
 {
 	struct stat st;
 	char json[32768] = {0};
@@ -173,7 +177,8 @@ static void update_meta_pool(int timeout_ms, int interval_hours, int cap)
 	if (need) {
 		for (i = 0; i < (int)(sizeof(GITHUB_SEED)/sizeof(GITHUB_SEED[0])); i++) {
 			snprintf(path, sizeof(path), "api.github.com:443:%s", GITHUB_SEED[i]);
-			if (curl_fetch("https://api.github.com/meta", path, json, sizeof(json), timeout_ms) == 0 && *json)
+			if (curl_fetch("https://api.github.com/meta", path, json, sizeof(json),
+			               connect_ms, max_ms) == 0 && *json)
 				break;
 			json[0] = '\0';
 		}
@@ -224,7 +229,7 @@ static void doh_query(const char *domain, const char *endpoint_ip, const char *s
 	char url[512], res[256], out[16384] = {0};
 	snprintf(res, sizeof(res), "%s:443:%s", sni, endpoint_ip);
 	snprintf(url, sizeof(url), "https://%s/resolve?name=%s&type=A", sni, domain);
-	if (curl_fetch(url, res, out, sizeof(out), timeout_ms) == 0)
+	if (curl_fetch(url, res, out, sizeof(out), timeout_ms, timeout_ms) == 0)
 		extract_ips(out, list, cap);
 }
 
@@ -361,6 +366,7 @@ void collect_candidates(const config_t *cfg, cand_list_t *gh, cand_list_t *fastl
 	int cap = config_get_int(cfg, "probe", "max_candidates", 8);
 	int timeout = config_get_int(cfg, "probe", "timeout", 2);
 	int meta_interval = config_get_int(cfg, "probe", "meta_interval", 24);
+	int meta_timeout = config_get_int(cfg, "probe", "meta_timeout", 10);
 	int meta = config_get_bool(cfg, "probe", "meta", 1);
 	int doh = config_get_bool(cfg, "probe", "doh", 1);
 	const char *custom = config_get(cfg, "probe", "custom_url", "");
@@ -374,6 +380,8 @@ void collect_candidates(const config_t *cfg, cand_list_t *gh, cand_list_t *fastl
 	if (timeout < 200) timeout = 200;
 	if (meta_interval < 1) meta_interval = 1;
 	if (meta_interval > 720) meta_interval = 720;
+	if (meta_timeout < 1) meta_timeout = 1;
+	if (meta_timeout > 60) meta_timeout = 60;   /* 秒，独立控制 meta 下载总时长 */
 
 	for (i = 0; i < sizeof(GITHUB_SEED)/sizeof(GITHUB_SEED[0]); i++)
 		cand_add(gh, GITHUB_SEED[i], cap);
@@ -381,7 +389,8 @@ void collect_candidates(const config_t *cfg, cand_list_t *gh, cand_list_t *fastl
 		cand_add(fastly, FASTLY_SEED[i], cap);
 
 	if (meta) {
-		update_meta_pool(timeout, meta_interval, cap);
+		/* 建连沿用测速超时（快速跳过不通种子）；下载用独立 meta_timeout */
+		update_meta_pool(timeout, meta_timeout * 1000, meta_interval, cap);
 		load_meta_cache(gh, cap);
 	}
 
@@ -390,7 +399,7 @@ void collect_candidates(const config_t *cfg, cand_list_t *gh, cand_list_t *fastl
 
 	if (custom && *custom) {
 		char out[32768] = {0};
-		if (curl_fetch(custom, NULL, out, sizeof(out), timeout * 3) == 0) {
+		if (curl_fetch(custom, NULL, out, sizeof(out), timeout, timeout * 3) == 0) {
 			extract_ips(out, gh, cap);
 			extract_ips(out, fastly, cap);
 		}

@@ -105,6 +105,92 @@ void hosts_generate_block(const config_t *cfg, const cand_list_t *gh,
 	}
 }
 
+/* 比较当前 hosts 标记块与新生成的块，判断 IP 与域名映射是否完全一致。
+   忽略块内的注释行（含时间戳、分组说明），只比对 "ip domain" 映射对。
+   返回 1 = 完全一致，0 = 有差异或无旧块。 */
+static int block_ips_unchanged(const char *hosts, const char *block)
+{
+	pair_t oldp[MAX_CAND], newp[MAX_CAND];
+	int no, nn, i, j;
+
+	/* 从当前 hosts 文本解析已有映射（复用 hosts_parse_pairs 的逻辑） */
+	{
+		char buf[MAX_HOSTS_BUF];
+		char *save = NULL, *line;
+		int inb = 0;
+		no = 0;
+		if (strlen(hosts) >= sizeof(buf)) return 0;
+		strcpy(buf, hosts);
+		for (line = strtok_r(buf, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+			char *s = trim(line);
+			char *sp;
+			if (strncmp(s, BEGIN_MARK, strlen(BEGIN_MARK)) == 0) { inb = 1; continue; }
+			if (strncmp(s, END_MARK, strlen(END_MARK)) == 0) { inb = 0; continue; }
+			if (!inb || *s == '#') continue;
+			sp = strchr(s, ' ');
+			if (!sp) continue;
+			*sp = '\0';
+			if (!valid_ipv4(s)) continue;
+			{
+				char *d = trim(sp + 1);
+				int dup = 0;
+				for (j = 0; j < no; j++)
+					if (strcmp(oldp[j].ip, s) == 0 && strcmp(oldp[j].domain, d) == 0) { dup = 1; break; }
+				if (!dup && no < MAX_CAND) {
+					strncpy(oldp[no].ip, s, sizeof(oldp[0].ip) - 1);
+					strncpy(oldp[no].domain, d, sizeof(oldp[0].domain) - 1);
+					oldp[no].ip[sizeof(oldp[0].ip)-1] = '\0';
+					oldp[no].domain[sizeof(oldp[0].domain)-1] = '\0';
+					no++;
+				}
+			}
+		}
+	}
+
+	/* 从新块文本解析映射 */
+	{
+		char buf[MAX_BLOCK_BUF];
+		char *save = NULL, *line;
+		nn = 0;
+		if (strlen(block) >= sizeof(buf)) return 0;
+		strcpy(buf, block);
+		for (line = strtok_r(buf, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+			char *s = trim(line);
+			char *sp;
+			if (*s == '#') continue;
+			sp = strchr(s, ' ');
+			if (!sp) continue;
+			*sp = '\0';
+			if (!valid_ipv4(s)) continue;
+			{
+				char *d = trim(sp + 1);
+				int dup = 0;
+				for (j = 0; j < nn; j++)
+					if (strcmp(newp[j].ip, s) == 0 && strcmp(newp[j].domain, d) == 0) { dup = 1; break; }
+				if (!dup && nn < MAX_CAND) {
+					strncpy(newp[nn].ip, s, sizeof(newp[0].ip) - 1);
+					strncpy(newp[nn].domain, d, sizeof(newp[0].domain) - 1);
+					newp[nn].ip[sizeof(newp[0].ip)-1] = '\0';
+					newp[nn].domain[sizeof(newp[0].domain)-1] = '\0';
+					nn++;
+				}
+			}
+		}
+	}
+
+	if (no <= 0 || no != nn) return 0;
+	/* 逐对匹配（集合相等，与顺序无关） */
+	for (i = 0; i < nn; i++) {
+		int found = 0;
+		for (j = 0; j < no; j++) {
+			if (strcmp(newp[i].ip, oldp[j].ip) == 0 &&
+			    strcmp(newp[i].domain, oldp[j].domain) == 0) { found = 1; break; }
+		}
+		if (!found) return 0;
+	}
+	return 1;
+}
+
 /* 删除标记块，保留其它所有行 */
 static int strip_block(const char *src, char *dst, size_t dstsz)
 {
@@ -207,6 +293,17 @@ int hosts_apply(const config_t *cfg, const char *block)
 		release_lock();
 		return 1;
 	}
+
+	/* 优化：实测 IP 与现有记录完全一致时跳过写入，避免无谓的文件重写、
+	   时间戳变动和 dnsmasq 重载。只更新"最近检查"日志，不写 LAST_PATH。 */
+	if (block_ips_unchanged(hosts, block)) {
+		log_msg("hosts IP 未变化，跳过写入（%d 条映射一致）",
+		        hosts_count_entries(cfg));
+		free(hosts); free(stripped);
+		release_lock();
+		return 0;
+	}
+
 	if (config_get_bool(cfg, "hosts", "backup", 1) && file_exists(path)) {
 		char bak[256];
 		snprintf(bak, sizeof(bak), "%s.gh-bak", path);

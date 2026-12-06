@@ -24,6 +24,11 @@ if [ -n "$hosts" ] && [ "$hosts" != "hosts" ]; then
 	uci rename "githubhosts.${hosts}" hosts >/dev/null 2>&1 && changed=1
 fi
 
+# 新增配置项兜底：旧配置缺 meta_timeout 时补默认值 10 秒
+if [ -z "$(uci -q get githubhosts.probe.meta_timeout 2>/dev/null)" ]; then
+	uci set githubhosts.probe.meta_timeout=10 >/dev/null 2>&1 && changed=1
+fi
+
 [ "$changed" -eq 1 ] && uci commit githubhosts >/dev/null 2>&1
 
 exit 0
