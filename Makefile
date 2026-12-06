@@ -6,6 +6,9 @@ LUCI_DESCRIPTION:=在本地实测 GitHub 相关域名的访问延迟，选出最
 # HTTP 终审时作为外部命令调用，不做链接依赖。
 LUCI_DEPENDS:=+curl +ca-bundle
 
+# 包版本号（需在 include luci.mk 之前定义，否则 ipk 版本为默认的 0）
+PKG_VERSION:=0.1.0
+
 # 注意：存在 src/Makefile 时 luci.mk 会自动按目标架构打包，不要设置 LUCI_PKGARCH:=all
 
 # 兼容两种常见放置位置：feeds/luci/applications/ 或 SDK 的 package/
