@@ -99,11 +99,16 @@ jobs:
           echo "源码已就位："
           ls -1 "$SDK_DIR/package/$PKG_NAME"
 
-      # OpenWrt 官方 wiki + ticket #13849 的正确做法：
-      # 1) SDK 默认全选所有包，需在 .config 中关闭三个 ALL 开关；
-      # 2) CONFIG_*_ALL 只影响默认值，make defconfig 已写入的 CONFIG_PACKAGE_*=m
-      #    不会被后续改开关移除，必须显式清除（包的选中形式主要是 =m，不是 =y）；
-      # 3) 只启用目标包，再 make defconfig 自动展开依赖。
+      # OpenWrt SDK 默认全选所有包。关键机制（见 ticket #13849）：
+      #   CONFIG_ALL 只影响「默认值」，且 make defconfig 会把 .config 当作种子
+      #   重新展开——被 sed 注释掉的 CONFIG_ALL 会回退到 Kconfig 默认值 y，
+      #   导致二次 defconfig 把所有包又选回来（这正是 891 个包的根因）。
+      # 正确顺序：
+      #   1) make defconfig 生成完整 .config；
+      #   2) 关闭三个 ALL 开关 + 清除所有 CONFIG_PACKAGE_*；
+      #   3) 只写目标包 =y；
+      #   4) 用 make olddefconfig 补齐依赖（保留显式 n，不会重新全选），
+      #      绝不能再次 make defconfig。
       # 三个符号来自 openwrt-24.10 config/Config-build.in：
       #   ALL_NONSHARED = Select all target specific packages by default
       #   ALL_KMODS     = Select all kernel module packages by default
@@ -112,21 +117,32 @@ jobs:
         run: |
           set -e
           cd "$SDK_DIR"
+          # 1) 首次 defconfig：生成完整 .config（此时为默认全选）
           make defconfig
+          # 2) 精确关闭三个全选开关
           sed -i \
             -e 's/^CONFIG_ALL=y$/# CONFIG_ALL is not set/' \
             -e 's/^CONFIG_ALL_KMODS=y$/# CONFIG_ALL_KMODS is not set/' \
             -e 's/^CONFIG_ALL_NONSHARED=y$/# CONFIG_ALL_NONSHARED is not set/' \
             .config
-          # 关键：清除所有已选中的包，=m（module）和 =y 都要清
+          if grep -Eq '^CONFIG_ALL(_KMODS|_NONSHARED)?=y$' .config; then
+            echo "ERROR: 全选开关未能关闭" >&2
+            grep -E '^CONFIG_ALL' .config >&2
+            exit 1
+          fi
+          # 清除所有已选中的包，=m（module）和 =y 都要清
           # 包名含连字符（如 luci-app-xxx），字符类必须包含 '-'
           sed -i -E 's/^CONFIG_PACKAGE_([A-Za-z0-9_-]+)=(m|y)$/# CONFIG_PACKAGE_\1 is not set/' .config
-          # 只启用目标包，二次 defconfig 按依赖补齐 curl / luci-base 等
+          # 3) 只启用目标包
           echo "CONFIG_PACKAGE_${PKG_NAME}=y" >> .config
-          make defconfig
-          echo "----- 已选中的包 -----"
-          grep '^CONFIG_PACKAGE_.*=y$' .config | head -60
-          # 护栏：依赖展开后通常 < 40 个包；过多说明全选未清除，立即失败
+          # 4) 关键：olddefconfig 只按现有 .config 补依赖，保留显式 n，
+          #    不会像 defconfig 那样回退到 ALL 默认全选
+          make olddefconfig
+          echo "----- 全选开关状态 -----"
+          grep -E '^CONFIG_ALL' .config || true
+          echo "----- 已选中的包（前 60）-----"
+          grep '^CONFIG_PACKAGE_.*=y$' .config | head -60 || true
+          # 护栏：依赖展开后通常 < 60 个包；过多说明全选未清除，立即失败
           sel=$(grep -c '^CONFIG_PACKAGE_.*=y$' .config || true)
           echo "selected package count = $sel"
           if [ "$sel" -gt 60 ]; then
