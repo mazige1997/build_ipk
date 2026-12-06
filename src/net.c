@@ -138,9 +138,12 @@ static void parse_cidrs(const char *json, cand_list_t *list, int want, int cap)
 	}
 }
 
-/* connect_ms 只控制建连（快速跳过不通的种子 IP），max_ms 控制整个传输。
-   meta 接口原始约 270KB，--compressed 后仅 ~37KB，慢链路也能快速下完。
-   -L 必须加：api.github.com/meta 可能返回 301，不带 -L 时 -f 会直接判失败。 */
+/* connect_ms 控制建连（固定 2 秒，快速跳过不通的种子 IP），max_ms 控制整个传输。
+   不用 --compressed：部分 OpenWrt 精简版 curl 未编译 zlib，该选项会令 curl
+   立即报 "option --compressed: not supported" 退出，导致 meta 拉取瞬间失败。
+   meta 响应约 272KB，慢链路下 --max-time 到期时 curl 会被终止；但 CIDR 全在
+   响应前 6KB，run_capture 已读入缓冲区的内容完全够用。因此这里不按 curl 的
+   退出码判成败，只看是否读到了内容，由调用方解析 CIDR 决定最终成败。 */
 static int curl_fetch(const char *url, const char *resolve, char *out, size_t outsz,
                       int connect_ms, int max_ms)
 {
@@ -152,7 +155,6 @@ static int curl_fetch(const char *url, const char *resolve, char *out, size_t ou
 	snprintf(mto, sizeof(mto), "%d", (max_ms + 999) / 1000);
 	argv[n++] = (char *)"curl";
 	argv[n++] = (char *)"-fsSL";
-	argv[n++] = (char *)"--compressed";
 	argv[n++] = (char *)"--connect-timeout";
 	argv[n++] = cto;
 	argv[n++] = (char *)"--max-time";
@@ -163,7 +165,9 @@ static int curl_fetch(const char *url, const char *resolve, char *out, size_t ou
 	}
 	argv[n++] = (char *)url;
 	argv[n] = NULL;
-	return run_capture(argv, out, outsz, max_ms + 500);
+	run_capture(argv, out, outsz, max_ms + 500);
+	/* 有内容就算拿到响应（哪怕 curl 因 --max-time 被 kill），成败交给 CIDR 解析 */
+	return (out && out[0]) ? 0 : -1;
 }
 
 static void update_meta_pool(int connect_ms, int max_ms, int interval_hours, int cap)
@@ -179,9 +183,18 @@ static void update_meta_pool(int connect_ms, int max_ms, int interval_hours, int
 	if (need) {
 		for (i = 0; i < (int)(sizeof(GITHUB_SEED)/sizeof(GITHUB_SEED[0])); i++) {
 			snprintf(path, sizeof(path), "api.github.com:443:%s", GITHUB_SEED[i]);
-			if (curl_fetch("https://api.github.com/meta", path, json, sizeof(json),
-			               connect_ms, max_ms) == 0 && *json)
-				break;
+			/* curl_fetch 只按“是否读到内容”判定，不看 curl 退出码。
+			   慢链路下即使 curl 被 --max-time 中断，前 6KB 的 CIDR 已在缓冲区。
+			   这里用“能否解析出 CIDR”作为真正的成功标准：解析成功即停，
+			   解析不出（如被重定向到 HTML）则清空换下一个种子 IP。 */
+			curl_fetch("https://api.github.com/meta", path, json, sizeof(json),
+			           connect_ms, max_ms);
+			if (*json) {
+				cand_list_t probe;
+				memset(&probe, 0, sizeof(probe));
+				parse_cidrs(json, &probe, 4, cap);
+				if (probe.n > 0) break;   /* 拿到有效 CIDR，成功 */
+			}
 			json[0] = '\0';
 		}
 	}
@@ -201,6 +214,8 @@ static void update_meta_pool(int connect_ms, int max_ms, int interval_hours, int
 			/* 原子写：避免并发 probe 读到半截缓存 */
 			if (write_file_atomic(META_PATH, buf, 0644) == 0)
 				log_msg("GitHub meta 候选池已更新: %d 个 IP", tmp.n);
+		} else if (need) {
+			log_msg("GitHub meta 返回内容无 CIDR（可能被重定向），沿用内置候选池");
 		}
 	} else if (need) {
 		log_msg("GitHub meta 拉取失败，沿用内置候选池");
@@ -391,8 +406,9 @@ void collect_candidates(const config_t *cfg, cand_list_t *gh, cand_list_t *fastl
 		cand_add(fastly, FASTLY_SEED[i], cap);
 
 	if (meta) {
-		/* 建连沿用测速超时（快速跳过不通种子）；下载用独立 meta_timeout */
-		update_meta_pool(timeout, meta_timeout * 1000, meta_interval, cap);
+		/* 建连固定 2 秒：种子 IP 若不通应快速跳过，不该等测速超时（可达 15 秒）。
+		   下载总时长用独立的 meta_timeout 配置项。 */
+		update_meta_pool(2000, meta_timeout * 1000, meta_interval, cap);
 		load_meta_cache(gh, cap);
 	}
 
