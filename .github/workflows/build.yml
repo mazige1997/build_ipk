@@ -99,59 +99,26 @@ jobs:
           echo "源码已就位："
           ls -1 "$SDK_DIR/package/$PKG_NAME"
 
-      # OpenWrt SDK 默认全选所有包。根据官方 toplevel.mk 与 ticket #13849：
-      #   - defconfig   = conf --defconfig=.config：把 .config 当「默认值种子」，
-      #                   注释行 `# CONFIG_X is not set` 会被忽略，ALL 会回退成 y，
-      #                   二次 defconfig 会把所有包重新全选（891 个包的根因）。
-      #   - oldconfig   = conf --oldconfig：正确读取现有 .config 的显式 n，
-      #                   只补新符号依赖，不会重新全选。← 必须用这个
-      #   - olddefconfig: OpenWrt buildroot 没有该 target，会落到 SDK 的 %:: 通配
-      #                   规则并递归失败（make -r olddefconfig: build failed）。
-      # 正确顺序：
-      #   1) make defconfig 生成完整 .config；
-      #   2) 关闭三个 ALL 开关 + 清除所有 CONFIG_PACKAGE_*；
-      #   3) 只写目标包 =y；
-      #   4) make oldconfig </dev/null 补齐依赖（非交互，保留显式 n）。
-      # 三个符号来自 openwrt-24.10 config/Config-build.in：
-      #   ALL_NONSHARED = Select all target specific packages by default
-      #   ALL_KMODS     = Select all kernel module packages by default
-      #   ALL           = Select all userspace packages by default
+      # OpenWrt SDK 标准流程（官方 wiki + toplevel.mk 源码验证）：
+      #   make package/<name>/compile 只编译目标包及其构建依赖，
+      #   不受 .config 中其他包是否选中的影响 —— 无需关闭 CONFIG_ALL。
+      # 曾尝试的 "关 ALL / 清包 / 限制包数量" 是错误方向，均已回退：
+      #   - CONFIG_ALL 在 Kconfig 中 default y，defconfig(conf --defconfig)
+      #     会忽略 `# CONFIG_ALL is not set` 注释行而重新全选；
+      #   - oldconfig 在非交互 stdin 下遇到新符号会报 EOF 错误。
       - name: Configure buildroot
         run: |
           set -e
           cd "$SDK_DIR"
-          # 1) 首次 defconfig：生成完整 .config（此时为默认全选）
           make defconfig
-          # 2) 精确关闭三个全选开关
-          sed -i \
-            -e 's/^CONFIG_ALL=y$/# CONFIG_ALL is not set/' \
-            -e 's/^CONFIG_ALL_KMODS=y$/# CONFIG_ALL_KMODS is not set/' \
-            -e 's/^CONFIG_ALL_NONSHARED=y$/# CONFIG_ALL_NONSHARED is not set/' \
-            .config
-          if grep -Eq '^CONFIG_ALL(_KMODS|_NONSHARED)?=y$' .config; then
-            echo "ERROR: 全选开关未能关闭" >&2
-            grep -E '^CONFIG_ALL' .config >&2
+          echo "----- 目标包状态 -----"
+          if ! grep -q "^CONFIG_PACKAGE_${PKG_NAME}=y$" .config; then
+            echo "ERROR: 目标包 ${PKG_NAME} 未被选中，无法编译" >&2
             exit 1
           fi
-          # 清除所有已选中的包，=m（module）和 =y 都要清
-          # 包名含连字符（如 luci-app-xxx），字符类必须包含 '-'
-          sed -i -E 's/^CONFIG_PACKAGE_([A-Za-z0-9_-]+)=(m|y)$/# CONFIG_PACKAGE_\1 is not set/' .config
-          # 3) 只启用目标包
-          echo "CONFIG_PACKAGE_${PKG_NAME}=y" >> .config
-          # 4) 关键：用 oldconfig（不是 defconfig，也不是不存在的 olddefconfig）。
-          #    </dev/null 让新增符号用默认值，避免非交互卡住；保留显式 n。
-          make oldconfig </dev/null
-          echo "----- 全选开关状态 -----"
-          grep -E '^CONFIG_ALL' .config || true
-          echo "----- 已选中的包（前 60）-----"
-          grep '^CONFIG_PACKAGE_.*=y$' .config | head -60 || true
-          # 护栏：依赖展开后通常 < 60 个包；过多说明全选未清除，立即失败
-          sel=$(grep -c '^CONFIG_PACKAGE_.*=y$' .config || true)
-          echo "selected package count = $sel"
-          if [ "$sel" -gt 60 ]; then
-            echo "ERROR: 选中包数量异常（$sel），全选未清除，终止以避免全量编译" >&2
-            exit 1
-          fi
+          grep "^CONFIG_PACKAGE_${PKG_NAME}=" .config
+          # 仅观察：SDK 默认全选，包数量多并不影响单包编译，故不作为失败条件
+          echo "selected package count = $(grep -c '^CONFIG_PACKAGE_.*=y$' .config || true)"
 
       # ---------- 单包编译 ----------
       - name: Build package
